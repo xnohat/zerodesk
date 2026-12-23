@@ -20,6 +20,7 @@
 #define VNK_TELEX 0x235
 #define VNK_VNI   0x236
 #define VNK_STATE_FILE "/run/vnimed.state"
+#define VNK_CTL_FILE "/run/vnimed.ctl"       /* write 'z' to switch on/off, 'k' for Telex/VNI */
 #define VNK_DEV_NAME "vnimed"   /* substring of the virtual keyboard's name */
 
 static const unsigned short vnk_digits[32] = {

@@ -1,4 +1,6 @@
 /zerodesk
+/zdwin
+/zdfb.so
 build/
 *.deb
 __pycache__/

@@ -1,18 +1,30 @@
 CC      ?= gcc
 CFLAGS  ?= -Os -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -ffunction-sections -fdata-sections
-VERSION  = 0.2.2
+VERSION  = 0.3.0
 PKGS     = x11 xft xrandr xtst xi xdamage xfixes xext
 APPDIR   = /usr/share/APPLaunch
 
-zerodesk: src/zerodesk.c src/vnkeys.h src/vnmap.h
-	$(CC) $(CFLAGS) -DVERSION='"$(VERSION)"' $(shell pkg-config --cflags $(PKGS)) -Wl,--gc-sections -o $@ src/zerodesk.c $(shell pkg-config --libs $(PKGS))
+all: zerodesk zdwin zdfb.so
+
+zerodesk: src/zerodesk.c src/vnkeys.h src/vnmap.h src/vnime.c src/vnime.h
+	$(CC) $(CFLAGS) -DVERSION='"$(VERSION)"' $(shell pkg-config --cflags $(PKGS)) -Wl,--gc-sections -o $@ src/zerodesk.c src/vnime.c $(shell pkg-config --libs $(PKGS))
+	strip $@
+
+zdwin: src/zdwin.c src/vnkeys.h src/vnmap.h
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ src/zdwin.c -lX11 -lXext
+	strip $@
+
+zdfb.so: src/zdfb.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ src/zdfb.c
 	strip $@
 
 src/vnmap.h data/cardputer.xkb: tools/mkkeymap.py
 	python3 tools/mkkeymap.py data/cardputer.xkb src/vnmap.h
 
-install: zerodesk
+install: all
 	install -D -m 755 zerodesk $(DESTDIR)/usr/bin/zerodesk
+	install -D -m 755 zdwin $(DESTDIR)/usr/lib/zerodesk/zdwin
+	install -D -m 644 zdfb.so $(DESTDIR)/usr/lib/zerodesk/zdfb.so
 	install -D -m 755 data/zerodesk-session $(DESTDIR)/usr/bin/zerodesk-session
 	install -D -m 644 data/cardputer.xkb $(DESTDIR)/usr/share/zerodesk/cardputer.xkb
 	install -D -m 644 data/xorg.conf $(DESTDIR)/etc/X11/zerodesk.conf
@@ -21,7 +33,7 @@ install: zerodesk
 
 # The launcher runs as a normal user and not on a console, so X needs the setuid
 # wrapper of xserver-xorg-legacy; postinst allows it for non-console users.
-deb: zerodesk
+deb: all
 	rm -rf build/deb
 	$(MAKE) install DESTDIR=build/deb
 	install -d build/deb/DEBIAN
@@ -31,7 +43,7 @@ deb: zerodesk
 	dpkg-deb -Zgzip --build --root-owner-group build/deb zerodesk_$(VERSION)_arm64.deb
 
 clean:
-	rm -f zerodesk src/vnmap.h data/cardputer.xkb
+	rm -f zerodesk zdwin zdfb.so src/vnmap.h data/cardputer.xkb
 	rm -rf build
 
-.PHONY: install deb clean
+.PHONY: all install deb clean

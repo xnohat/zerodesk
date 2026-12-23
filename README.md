@@ -12,11 +12,12 @@ Desktop nhẹ cho M5 CardputerZero: một window manager X11 viết bằng C, ch
 | Alt+Tab | Về launcher, ZeroDesk tạm dừng |
 | Fn + phím âm lượng / độ sáng | Chỉnh âm lượng, tắt tiếng, độ sáng LCD |
 | Alt+W | Đóng cửa sổ |
+| Alt+I / Alt+Y | Như Alt+A / Alt+J, dùng được cả trong ZeroEditor |
 | Alt+X | Thu vừa màn / 1:1 (LCD) |
 | Alt+R | Vẽ lại màn hình, dò lại màn ngoài |
 | Alt+M | Bật/tắt chế độ chuột |
 | Alt+Z / Alt+K | Bật tiếng Việt / đổi Telex, VNI (vnimed) |
-| Fn+H (hoặc Alt+G) | Bảng phím |
+| Fn+H (hoặc Alt+G) | Hướng dẫn, cũng là mục Help đầu danh sách app |
 | Alt+E | Thoát desktop (bấm lần nữa để ép thoát) |
 
 Chế độ chuột (Alt+M) chỉ dùng lớp Fn nên vẫn gõ chữ bình thường: Fn+F/Z/X/C di chuyển (giữ lâu thì
@@ -27,6 +28,19 @@ Q/W/E nhạc, F/Z/X/C mũi tên, K/N Home/End, L/M PgUp/PgDn, Backspace = Delete
 
 Trên màn ngoài: kéo thanh tiêu đề để di chuyển, kéo cạnh/góc để đổi cỡ, double-click để phóng to,
 Alt+kéo trái/phải để di chuyển/đổi cỡ từ bất kỳ đâu.
+
+## App của launcher (nhãn "Cardputer" trong menu)
+
+App vẽ thẳng LCD (ZeroTerm, ZeroBrowser, ZeroEditor, Files, Music...) chạy trong cửa sổ nhờ `zdwin` và `zdfb.so`:
+`/dev/fb0` được thay bằng một file, bàn phím bằng một socket. App chạy bằng `sudo` (NFC, SubG, GPS) thì hiện thẳng lên LCD.
+
+Phím tắt khi cửa sổ đang được chọn: phím Alt của ZeroDesk vẫn ăn, phím còn lại vào app. Riêng ZeroEditor giữ
+Alt+A E J M R W X cho nó. Fn+H mở help của app.
+
+## Bàn phím ngoài
+
+Bàn phím USB/Bluetooth: gõ tiếng Việt được luôn, Alt+Z / Alt+K bật tắt chung với bàn phím máy (cần vnimed từ 0.2.1,
+bản cũ hơn thì mỗi bên một trạng thái). Bàn phím ngoài được đọc theo layout US. Trên màn ngoài, taskbar hiện EN / VN / VNI.
 
 Build: `make`, `make deb`. Test ngoài màn hình: `tools/xvfb.sh small 640x340` hoặc `tools/xvfb.sh pc 1280x720`.
 Gói cần `xserver-xorg-legacy` (Xorg setuid) vì launcher chạy bằng user thường.

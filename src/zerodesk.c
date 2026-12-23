@@ -46,6 +46,7 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/keysym.h>
+#include "vnime.h"
 #include "vnkeys.h"
 #include "vnmap.h"
 
@@ -68,6 +69,8 @@ struct Client {
     int x, y, w, h;             /* frame position, client size: as shown */
     int fx, fy, fw, fh;         /* the same while floating */
     int minw, minh, maxw, maxh;
+    int raw;                    /* an LCD app in a zdwin window */
+    char keys[16];              /* the Alt+letters it wants for itself */
     int dialog, nodeco, max, full, hidden, unmaps, input, placed;
     Window parent;
     char title[160];
@@ -77,7 +80,7 @@ struct Client {
 enum { WM_PROTOCOLS, WM_DELETE, WM_TAKE_FOCUS, WM_STATE, WM_CHANGE_STATE, MOTIF, UTF8,
        N_SUPPORTED, N_CHECK, N_NAME, N_ACTIVE, N_LIST, N_STATE, N_FULL, N_MAXH, N_MAXV,
        N_HIDDEN, N_TYPE, N_DIALOG, N_SPLASH, N_DOCK, N_DESKTOP, N_CLOSE, N_MOVERESIZE,
-       N_EXTENTS, N_WORKAREA, NATOMS };
+       N_EXTENTS, N_WORKAREA, ZD_KEYS, ZD_NOTE, NATOMS };
 static const char *atom_names[NATOMS] = {
     "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "WM_STATE", "WM_CHANGE_STATE",
     "_MOTIF_WM_HINTS", "UTF8_STRING", "_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK",
@@ -85,7 +88,8 @@ static const char *atom_names[NATOMS] = {
     "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
     "_NET_WM_STATE_HIDDEN", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DIALOG",
     "_NET_WM_WINDOW_TYPE_SPLASH", "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_WINDOW_TYPE_DESKTOP",
-    "_NET_CLOSE_WINDOW", "_NET_WM_MOVERESIZE", "_NET_FRAME_EXTENTS", "_NET_WORKAREA" };
+    "_NET_CLOSE_WINDOW", "_NET_WM_MOVERESIZE", "_NET_FRAME_EXTENTS", "_NET_WORKAREA",
+    "_ZERODESK_KEYS", "_ZERODESK_NOTE" };
 static Atom A[NATOMS];
 
 static Display *dpy;
@@ -408,6 +412,8 @@ static void apply(Client *c)
 static void draw_bar(void);
 static void open_menu(void);
 static struct { Client *c; int resize, x, y, fx, fy, fw, fh; } drag;
+static struct vnime ime;
+static int ime_on;
 static int menu_on;
 static void close_menu(void);
 
@@ -422,6 +428,8 @@ static void restack(void)
     XRaiseWindow(dpy, w[0]);
     XRestackWindows(dpy, w, n);
 }
+
+static void grab_keys(void);
 
 static void focus(Client *c)
 {
@@ -441,6 +449,7 @@ static void focus(Client *c)
     } else XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
     Window aw = c ? c->win : None;
     XChangeProperty(dpy, root, A[N_ACTIVE], XA_WINDOW, 32, PropModeReplace, (unsigned char *)&aw, 1);
+    grab_keys();
     restack();
     if (old && old != c) draw_frame(old);
     if (c) draw_frame(c);
@@ -530,6 +539,12 @@ static void manage(Window w)
     c->win = w;
     read_hints(c);
     read_title(c);
+    unsigned char *keys;
+    if (prop(w, A[ZD_KEYS], XA_STRING, 4, &keys)) {
+        c->raw = 1;
+        snprintf(c->keys, sizeof c->keys, "%s", (char *)keys);
+        XFree(keys);
+    }
     XGetTransientForHint(dpy, w, &c->parent);
     int fixed = c->minw == c->maxw && c->minh == c->maxh;
     c->dialog = c->parent || fixed || has_atom(w, A[N_TYPE], A[N_DIALOG]) || has_atom(w, A[N_TYPE], A[N_SPLASH]);
@@ -603,7 +618,7 @@ static void cycle(void)
 
 /* ---------- applications menu ---------- */
 
-struct app { char name[64], exec[256]; int term; };
+struct app { char name[64], exec[256]; int term, lcd; };
 static struct app *apps;
 static int napps, sel, nhit, *hits, first, rows;
 static char query[40];
@@ -618,9 +633,13 @@ static const char *help[][2] = {
     {"Alt+E", "Thoát ZeroDesk (2 lần: ép thoát)"},
     {"Alt+Tab", "Về launcher, app tạm dừng"},
     {"Giữ ESC 3s", "Launcher tắt hẳn ZeroDesk"},
+    {"Nhãn Cardputer", "App của launcher, chạy trong cửa sổ"},
+    {"NFC, SubG, GPS", "Hiện thẳng lên màn nhỏ"},
     {"CỬA SỔ", NULL},
     {"Alt+J", "Sang cửa sổ kế tiếp"},
     {"Alt+W", "Đóng cửa sổ"},
+    {"Alt+I / Alt+Y", "Như Alt+A / Alt+J, app nào cũng ăn"},
+    {"", "Trong ZeroEditor dùng 2 phím này"},
     {"Alt+X", "Thu vừa màn / 1:1 rõ chữ"},
     {"", "Ở 1:1, hình chạy theo con trỏ"},
     {"Alt+R", "Vẽ lại màn hình khi bị lỗi"},
@@ -659,6 +678,7 @@ static const char *help[][2] = {
     {"Bấm đúp tiêu đề", "Phóng to / thu lại"},
     {"Rút ra", "Về lại LCD, app vẫn mở"},
     {"Fn+H", "Mở lại hướng dẫn này"},
+    {"", "App Cardputer: Fn+H là help của app"},
 };
 #define NHELP (int)(sizeof help / sizeof help[0])
 static int help_on;
@@ -668,14 +688,14 @@ static int by_name(const void *a, const void *b)
     return strcasecmp(((const struct app *)a)->name, ((const struct app *)b)->name);
 }
 
-static void scan_dir(const char *dir)
+static void scan_dir(const char *dir, int lcd)
 {
     DIR *d = opendir(dir);
     struct dirent *e;
     if (!d) return;
     while ((e = readdir(d))) {
         char path[512], line[512], *dot = strrchr(e->d_name, '.');
-        struct app a = {0};
+        struct app a = {.lcd = lcd};
         int in = 0, skip = 0;
         if (!dot || strcmp(dot, ".desktop")) continue;
         snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -697,7 +717,7 @@ static void scan_dir(const char *dir)
                      !strncmp(line, "OnlyShowIn=", 11)) skip = 1;
         }
         fclose(f);
-        if (skip || !*a.name || !*a.exec) continue;
+        if (skip || !*a.name || !*a.exec || strstr(a.exec, "zerodesk-session")) continue;
         apps = realloc(apps, (napps + 1) * sizeof *apps);
         apps[napps++] = a;
     }
@@ -709,17 +729,33 @@ static void load_apps(void)
     char home[256];
     napps = 0;
     snprintf(home, sizeof home, "%s/.local/share/applications", getenv("HOME") ? getenv("HOME") : "");
-    scan_dir(home);
-    scan_dir("/usr/local/share/applications");
-    scan_dir("/usr/share/applications");
+    scan_dir(home, 0);
+    scan_dir("/usr/local/share/applications", 0);
+    scan_dir("/usr/share/applications", 0);
+    scan_dir("/usr/share/APPLaunch/applications", 1);
+    /* apps the launcher knows without a .desktop file */
+    static const char *const extra[][2] = {{"App Store", "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"},
+        {"Calculator", "/usr/share/APPLaunch/bin/M5CardputerZero-Calculator"}};
+    for (int i = 0; i < 2; i++) {
+        struct app a = {.lcd = 1};
+        if (access(extra[i][1], X_OK)) continue;
+        snprintf(a.name, sizeof a.name, "%s", extra[i][0]);
+        snprintf(a.exec, sizeof a.exec, "%s", extra[i][1]);
+        apps = realloc(apps, (napps + 1) * sizeof *apps);
+        apps[napps++] = a;
+    }
     qsort(apps, napps, sizeof *apps, by_name);
+    /* the guide: an entry with no command, kept last here and listed first */
+    apps = realloc(apps, (napps + 1) * sizeof *apps);
+    apps[napps++] = (struct app){.name = "Help - Hướng dẫn sử dụng"};
     hits = realloc(hits, (napps + 1) * sizeof *hits);
 }
 
 static void filter(void)
 {
     nhit = 0;
-    for (int i = 0; i < napps; i++) if (strcasestr(apps[i].name, query)) hits[nhit++] = i;
+    if (!*query) hits[nhit++] = napps - 1;
+    for (int i = 0; i < napps - !*query; i++) if (strcasestr(apps[i].name, query)) hits[nhit++] = i;
     sel = first = 0;
 }
 
@@ -745,7 +781,10 @@ static void draw_menu(void)
         int k = first + i;
         if (!help_on && k == sel) fill(p, 0x39424f, 0, (i + 1) * rh, w, rh);
         int y1 = (i + 1) * rh;
-        if (!help_on) text(p, 0xe8eaed, px, 6 * u, y1, w - 12 * u, rh, apps[hits[k]].name);
+        if (!help_on) {
+            text(p, 0xe8eaed, px, 6 * u, y1, w - 12 * u, rh, apps[hits[k]].name);
+            if (apps[hits[k]].lcd) text(p, 0x7f9cc0, 9 * u, w - 58 * u, y1, 50 * u, rh, "Cardputer");
+        }
         else if (!help[k][1]) {
             fill(p, 0x262c36, 0, y1, w, rh);
             text(p, 0xffb870, px, 6 * u, y1, w - 12 * u, rh, help[k][0]);
@@ -784,6 +823,22 @@ static void close_menu(void)
     XUnmapWindow(dpy, menuw);
 }
 
+static pid_t direct_pid;            /* app that draws on the LCD and reads the keyboard by itself */
+static void release_all(void);
+
+static void spawn_lcd(const char *name, const char *keys, const char *exec)
+{
+    char path[200];
+    const char *lib = getenv("ZD_LIB");
+    snprintf(path, sizeof path, "%s/zdwin", lib ? lib : "/usr/lib/zerodesk");
+    if (fork()) return;
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGCONT, SIG_DFL);
+    close(ConnectionNumber(dpy));
+    execl(path, path, name, keys, exec, NULL);
+    _exit(127);
+}
+
 /* The very first start opens on the guide. */
 static int first_run(void)
 {
@@ -802,9 +857,31 @@ static void launch(void)
     char cmd[320];
     if (sel >= nhit) return;
     struct app *a = &apps[hits[sel]];
+    if (!*a->exec) { help_on = 1; first = 0; draw_menu(); return; }
     snprintf(cmd, sizeof cmd, a->term ? "exec x-terminal-emulator -e %s" : "exec %s", a->exec);
     close_menu();
+    if (a->lcd && strstr(a->exec, "sudo ")) {
+        /* runs as root, where zdwin cannot reach: lend it the LCD and the keyboard */
+        if (direct_pid) { toast("One such app at a time"); return; }
+        toast(pc ? "%s is on the small screen" : "Opening %s...", a->name);
+        XFlush(dpy);
+        direct_pid = fork();
+        if (direct_pid == 0) {
+            signal(SIGCHLD, SIG_DFL);
+            close(ConnectionNumber(dpy));
+            if (chdir("/usr/share/APPLaunch") < 0) _exit(1);
+            execl("/bin/sh", "sh", "-c", cmd, NULL);
+            _exit(127);
+        }
+        release_all();
+        return;
+    }
     toast("Opening %s...", a->name);
+    if (a->lcd) {
+        /* zeroeditor uses nearly every Alt+letter that zerodesk does */
+        spawn_lcd(a->name, strstr(a->exec, "zedit") ? "AEJMRWX" : "", a->exec);
+        return;
+    }
     spawn(cmd);
 }
 
@@ -871,13 +948,14 @@ static void draw_bar(void)
     fill(p, 0x16181d, 0, 0, sw, BAR_H);
     fill(p, 0x2458a6, 0, 0, 64, BAR_H);
     text(p, 0xffffff, 14, 14, 0, 50, BAR_H, "Apps");
-    int x = 70, w = n ? MIN(200, (sw - 70 - 60) / n) : 0;
+    int x = 70, w = n ? MIN(200, (sw - 70 - 100) / n) : 0;
     ntask = n;
     for (int i = 0; i < n; i++, x += w) {
         tasks[i].x = x; tasks[i].w = w; tasks[i].win = v[i]->win;
         fill(p, v[i] == top() ? 0x4a5566 : 0x262a32, x, 3, w - 4, BAR_H - 6);
         text(p, v[i]->hidden ? 0x9aa3b0 : 0xffffff, 13, x + 8, 0, w - 16, BAR_H, v[i]->title);
     }
+    text(p, ime_on ? 0xffb870 : 0x9aa3b0, 14, sw - 92, 0, 36, BAR_H, !ime_on ? "EN" : ime.method == VN_VNI ? "VNI" : "VN");
     text(p, 0xffffff, 14, sw - 52, 0, 52, BAR_H, clock);
     XCopyArea(dpy, p, barw, DefaultGC(dpy, scr), 0, 0, sw, BAR_H, 0, 0);
     XFreePixmap(dpy, p);
@@ -963,8 +1041,9 @@ static void frame_press(Client *c, XButtonEvent *e)
 
 /* ---------- keyboard devices, mouse mode, Vietnamese text ---------- */
 
-struct kbd { int fd, vn; struct vnk_dec dec; };
-static struct kbd kbds[4];
+struct kbd { int fd, vn, ext; struct vnk_dec dec; };
+#define MAXKBD 12
+static struct kbd kbds[MAXKBD];
 static int nkbd, ino = -1;
 static int mouse_on;
 static double mx, my;
@@ -978,22 +1057,53 @@ static uint8_t down[256];           /* X keycodes we hold pressed */
 static int sticky[3], tapped = -1;  /* shift, ctrl, alt: 0 off, 1 next key, 2 locked */
 static long sticky_since;
 
+/* Vietnamese typing on external keyboards. vnimed only has the built-in one, so
+ * the same engine runs here; vnimed keeps the one on/off state for both. */
+static uint8_t ext_out[256];        /* X keycode each external key was sent as */
+
+static void ime_state(int on, int method)
+{
+    ime_on = on;
+    if (method) ime.method = method;
+    vn_reset(&ime);
+    draw_bar();
+}
+
+static void ime_load(void)
+{
+    char t[16] = "";
+    FILE *f = fake_events ? NULL : fopen(VNK_STATE_FILE, "r");
+    if (!ime.method) vn_init(&ime, VN_TELEX);
+    if (!f) return;
+    if (fgets(t, sizeof t, f)) ime_state(strncmp(t, "off", 3) != 0, !strncmp(t, "vni", 3) ? VN_VNI : !strncmp(t, "telex", 5) ? VN_TELEX : 0);
+    fclose(f);
+}
+
 static void open_kbds(void)
 {
+    ime_load();
     if (fake_events) {
-        if (!nkbd) kbds[nkbd++] = (struct kbd){.fd = open(fake_events, O_RDWR | O_NONBLOCK | O_CLOEXEC), .vn = 1};
+        const char *ext = getenv("ZD_EXT_EVENTS");
+        if (nkbd) return;
+        kbds[nkbd++] = (struct kbd){.fd = open(fake_events, O_RDWR | O_NONBLOCK | O_CLOEXEC), .vn = 1};
+        if (ext) kbds[nkbd++] = (struct kbd){.fd = open(ext, O_RDWR | O_NONBLOCK | O_CLOEXEC), .ext = 1};
         return;
     }
     for (int i = 0; i < nkbd; i++) close(kbds[i].fd);
     nkbd = 0;
-    for (int i = 0; i < 32 && nkbd < 4; i++) {
+    for (int i = 0; i < 32 && nkbd < MAXKBD; i++) {
         char p[40], name[64] = "";
+        uint8_t k[KEY_MAX / 8 + 1] = {0};
         snprintf(p, sizeof p, "/dev/input/event%d", i);
         int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
         ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
-        if (!strstr(name, "tca8418")) { close(fd); continue; }
-        kbds[nkbd++] = (struct kbd){.fd = fd, .vn = strstr(name, VNK_DEV_NAME) != NULL};
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof k), k);
+#define HAS(c) (k[(c) / 8] >> ((c) % 8) & 1)
+        int ours = strstr(name, "tca8418") != NULL;
+        /* the config makes X ignore exactly these: keyboards that are not a mouse as well */
+        if (!ours && ((!HAS(KEY_Q) && !HAS(KEY_VOLUMEUP)) || HAS(BTN_LEFT))) { close(fd); continue; }
+        kbds[nkbd++] = (struct kbd){.fd = fd, .vn = strstr(name, VNK_DEV_NAME) != NULL, .ext = !ours};
     }
 }
 
@@ -1013,6 +1123,7 @@ static void key(int code, int press)
 static void release_all(void)
 {
     for (int i = 0; i < 256; i++) key(i, 0);
+    memset(ext_out, 0, sizeof ext_out);
     memset(sticky, 0, sizeof sticky);
     tapped = -1;
     fn_down = go_x = go_y = wheel = 0;
@@ -1121,9 +1232,35 @@ static int mouse_tick(void)
     return 12;
 }
 
+static int caps_on(void)
+{
+    Window r, c; int a, b, d, e; unsigned m;
+    XQueryPointer(dpy, root, &r, &c, &a, &b, &d, &e, &m);
+    return !!(m & LockMask);
+}
+
+static const char row_q[] = "qwertyuiop", row_a[] = "asdfghjkl", row_z[] = "zxcvbnm";
+
 static void type_char(unsigned cp)
 {
-    if (cp < 128) return;       /* plain letters arrive as ordinary keys */
+    if (cp < 128) {             /* a letter or digit, whatever Shift is doing now */
+        int up = isupper(cp) != 0, c = tolower(cp), code = 0;
+        const char *q;
+        if (!isalnum(cp)) return;
+        if (isdigit(c)) code = c == '0' ? KEY_0 : KEY_1 + c - '1';
+        else if ((q = strchr(row_q, c))) code = KEY_Q + (q - row_q);
+        else if ((q = strchr(row_a, c))) code = KEY_A + (q - row_a);
+        else if ((q = strchr(row_z, c))) code = KEY_Z + (q - row_z);
+        int l = down[KEY_LEFTSHIFT + 8], r = down[KEY_RIGHTSHIFT + 8];
+        int flip = (l || r) != (isdigit(c) ? 0 : up ^ caps_on());
+        if (flip && (l || r)) { key(KEY_LEFTSHIFT + 8, 0); key(KEY_RIGHTSHIFT + 8, 0); }
+        else if (flip) key(KEY_LEFTSHIFT + 8, 1);
+        key(code + 8, 0);
+        key(code + 8, 1);
+        key(code + 8, 0);
+        if (flip) { key(KEY_LEFTSHIFT + 8, l); key(KEY_RIGHTSHIFT + 8, r); }
+        return;
+    }
     for (unsigned i = 0; i < sizeof vnmap / sizeof vnmap[0]; i++)
         if (vnmap[i][0] == cp) { key(vnmap[i][1], 1); key(vnmap[i][1], 0); }
 }
@@ -1201,14 +1338,25 @@ static int system_key(int code)
 static int rep_key;             /* volume or brightness key held down */
 static long rep_due;
 
+static int alt_shortcut(int code)
+{
+    static const struct { int key; KeySym sym; } sc[] = {{KEY_A, XK_a}, {KEY_J, XK_j}, {KEY_W, XK_w},
+        {KEY_X, XK_x}, {KEY_M, XK_m}, {KEY_G, XK_g}, {KEY_E, XK_e}, {KEY_R, XK_r}};
+    Client *t = menu_on ? NULL : top();
+    /* these two no app uses, so they work in every window */
+    if (code == KEY_I) { action(XK_a); return 1; }
+    if (code == KEY_Y) { action(XK_j); return 1; }
+    for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++)
+        if (sc[i].key == code && !(t && strchr(t->keys, toupper(sc[i].sym)))) { action(sc[i].sym); return 1; }
+    return 0;
+}
+
 /* One key event of the built-in keyboard, on its way to X. A modifier tapped
  * alone holds for the next key, tapped twice it locks. */
 static void feed(int code, int press)
 {
     static const int mods[3][2] = {{KEY_LEFTSHIFT, KEY_RIGHTSHIFT}, {KEY_LEFTCTRL, KEY_RIGHTCTRL}, {KEY_LEFTALT, KEY_RIGHTALT}};
     static const char *names[] = {"Shift", "Ctrl", "Alt"};
-    static const struct { int key; KeySym sym; } sc[] = {{KEY_A, XK_a}, {KEY_J, XK_j}, {KEY_W, XK_w},
-        {KEY_X, XK_x}, {KEY_M, XK_m}, {KEY_G, XK_g}, {KEY_E, XK_e}, {KEY_R, XK_r}};
     int m = -1;
     if (code == KEY_DVD) { fn_down = press; return; }
     if (code == KEY_CD) return;             /* Sym; what it makes of a key comes on its own code */
@@ -1230,12 +1378,101 @@ static void feed(int code, int press)
     if (code == KEY_TAB && press && (down[KEY_LEFTALT + 8] || down[KEY_RIGHTALT + 8])) return;
     /* handled here rather than by an X key grab, which an open application menu would block */
     if (press && (down[KEY_LEFTALT + 8] || down[KEY_RIGHTALT + 8]) && !down[KEY_LEFTCTRL + 8] && !down[KEY_LEFTSHIFT + 8])
-        for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++)
-            if (sc[i].key == code) { action(sc[i].sym); return; }
+        if (alt_shortcut(code)) return;
     key(code + 8, press);
     if (press) return;
     for (int i = 0; i < 3; i++)
         if (sticky[i] == 1) { sticky[i] = 0; key(mods[i][0] + 8, 0); key(mods[i][1] + 8, 0); }
+}
+
+static void ime_switch(int method)  /* 0: on/off, 1: Telex <-> VNI */
+{
+    int fd = fake_events ? -1 : open(VNK_CTL_FILE, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    int sent = fd >= 0 && write(fd, method ? "k" : "z", 1) == 1;
+    if (fd >= 0) close(fd);
+    if (sent) return;           /* vnimed announces the new state to us */
+    if (method) ime_state(1, ime.method == VN_VNI ? VN_TELEX : VN_VNI);
+    else ime_state(!ime_on, 0);
+    toast(!ime_on ? "EN" : ime.method == VN_VNI ? "VN VNI" : "VN Telex");
+}
+
+/* The engine takes letters, VNI digits and Backspace; returns 1 when it typed the key itself. */
+static int compose(int code, int shift)
+{
+    char out[4 * VN_MAX + 4];
+    unsigned ch = 0;
+    int bs;
+    if (code >= KEY_Q && code <= KEY_P) ch = row_q[code - KEY_Q];
+    else if (code >= KEY_A && code <= KEY_L) ch = row_a[code - KEY_A];
+    else if (code >= KEY_Z && code <= KEY_M) ch = row_z[code - KEY_Z];
+    else if (code >= KEY_1 && code <= KEY_0 && !shift) ch = "1234567890"[code - KEY_1];
+    else if (code == KEY_BACKSPACE) ch = 127;
+    if (!ch) { vn_reset(&ime); return 0; }
+    if (isalpha(ch) && shift ^ caps_on()) ch = toupper(ch);
+    if (!vn_key(&ime, ch, &bs, out, sizeof out)) return 0;
+    if (!bs && out[0] == (char)ch && !out[1]) return 0;     /* the key itself */
+    while (bs-- > 0) { key(KEY_BACKSPACE + 8, 0); key(KEY_BACKSPACE + 8, 1); key(KEY_BACKSPACE + 8, 0); }
+    for (const unsigned char *p = (const unsigned char *)out; *p; ) {
+        unsigned cp = *p;
+        int n = cp >= 0xE0 ? 3 : cp >= 0xC0 ? 2 : 1;
+        if (n > 1) cp &= 0x3F >> (n - 1);
+        for (int i = 1; i < n && p[i]; i++) cp = cp << 6 | (p[i] & 0x3F);
+        type_char(cp);
+        p += n;
+    }
+    return 1;
+}
+
+/* The keymap is the built-in keyboard's, where every symbol has a code of its
+ * own: a US key and its Shift state become that code. */
+static int us_code(int code, int shift)
+{
+    static const uint8_t t[][3] = {
+        {KEY_MINUS, 71, 70}, {KEY_EQUAL, 73, 72}, {KEY_LEFTBRACE, 74, 76}, {KEY_RIGHTBRACE, 75, 77},
+        {KEY_SEMICOLON, 79, 80}, {KEY_APOSTROPHE, 81, 82}, {KEY_GRAVE, 69, 55}, {KEY_BACKSLASH, 86, 89},
+        {KEY_102ND, 86, 89}, {KEY_COMMA, 90, 83}, {KEY_DOT, 91, 85}, {KEY_SLASH, 92, 93},
+        {KEY_KPASTERISK, 52, 52}, {KEY_KPMINUS, 71, 71}, {KEY_KPPLUS, 72, 72}, {KEY_KPDOT, 91, 91},
+        {KEY_KPSLASH, 92, 92}, {KEY_KPENTER, KEY_ENTER, KEY_ENTER}, {KEY_KP7, KEY_7, KEY_7}, {KEY_KP8, KEY_8, KEY_8},
+        {KEY_KP9, KEY_9, KEY_9}, {KEY_KP4, KEY_4, KEY_4}, {KEY_KP5, KEY_5, KEY_5}, {KEY_KP6, KEY_6, KEY_6},
+        {KEY_KP1, KEY_1, KEY_1}, {KEY_KP2, KEY_2, KEY_2}, {KEY_KP3, KEY_3, KEY_3}, {KEY_KP0, KEY_0, KEY_0},
+        {KEY_RIGHTMETA, KEY_LEFTMETA, KEY_LEFTMETA} };
+    static const uint8_t same[] = {KEY_ESC, KEY_BACKSPACE, KEY_TAB, KEY_ENTER, KEY_LEFTCTRL, KEY_RIGHTCTRL,
+        KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTALT, KEY_RIGHTALT, KEY_SPACE, KEY_CAPSLOCK, KEY_F11, KEY_F12,
+        KEY_HOME, KEY_UP, KEY_PAGEUP, KEY_LEFT, KEY_RIGHT, KEY_END, KEY_DOWN, KEY_PAGEDOWN, KEY_INSERT, KEY_DELETE,
+        KEY_LEFTMETA, KEY_NEXTSONG, KEY_PLAYPAUSE, KEY_PREVIOUSSONG};
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i][0] == code) return t[i][1 + shift];
+    if ((code >= KEY_1 && code <= KEY_0) || (code >= KEY_Q && code <= KEY_P) || (code >= KEY_A && code <= KEY_L) ||
+        (code >= KEY_Z && code <= KEY_M) || (code >= KEY_F1 && code <= KEY_F10)) return code;
+    for (unsigned i = 0; i < sizeof same; i++) if (same[i] == code) return code;
+    return 0;                   /* anything else would come out as a Vietnamese letter */
+}
+
+/* One key event of a USB or Bluetooth keyboard: plain US, no sticky modifiers. */
+static void feed_ext(int code, int press)
+{
+    if (code > 255) return;
+    if (!press) {
+        if (ext_out[code]) key(ext_out[code], 0);
+        ext_out[code] = 0;
+        return;
+    }
+    int shift = down[KEY_LEFTSHIFT + 8] || down[KEY_RIGHTSHIFT + 8];
+    int ctrl = down[KEY_LEFTCTRL + 8] || down[KEY_RIGHTCTRL + 8];
+    int alt = down[KEY_LEFTALT + 8] || down[KEY_RIGHTALT + 8];
+    int mod = code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT || code == KEY_CAPSLOCK;
+    int x = us_code(code, shift);
+    if (alt && !ctrl && !shift) {
+        if (code == KEY_Z || code == KEY_K) { ime_switch(code == KEY_K); return; }
+        if (alt_shortcut(code)) return;
+    }
+    if (!x) return;
+    if (!mod) {
+        if (!ime_on || ctrl || alt || down[KEY_LEFTMETA + 8]) vn_reset(&ime);
+        else if (compose(code, shift)) return;
+    }
+    if (down[x + 8]) key(x + 8, 0);     /* another key already types this symbol */
+    ext_out[code] = x + 8;
+    key(x + 8, 1);
 }
 
 static void read_kbd(struct kbd *k)
@@ -1247,7 +1484,9 @@ static void read_kbd(struct kbd *k)
             unsigned cp;
             if (ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED) release_all();
             if (ev[i].type != EV_KEY || ev[i].value == 2) continue;
-            if (ev[i].value && system_key(ev[i].code)) {
+            if (direct_pid && (!k->ext || !pc)) continue;       /* an app has the LCD and the keys */
+            Client *t = menu_on ? NULL : top();
+            if (ev[i].value && !(ev[i].code == KEY_HELP && t && t->raw) && system_key(ev[i].code)) {
                 int again = ev[i].code != KEY_MUTE && ev[i].code != KEY_HELP && ev[i].code != KEY_SYSRQ;
                 rep_key = again ? ev[i].code : 0;
                 rep_due = now_ms() + 450;
@@ -1257,8 +1496,12 @@ static void read_kbd(struct kbd *k)
             if (vnk_code(ev[i].code)) {
                 int what = ev[i].value ? vnk_feed(&k->dec, ev[i].code, &cp) : 0;
                 if (what == 1) type_char(cp);
-                else if (what == 2) toast(cp == VNK_OFF ? "EN" : cp == VNK_TELEX ? "VN Telex" : "VN VNI");
-            } else feed(ev[i].code, ev[i].value);
+                else if (what == 2) {
+                    ime_state(cp != VNK_OFF, cp == VNK_VNI ? VN_VNI : cp == VNK_TELEX ? VN_TELEX : 0);
+                    toast(cp == VNK_OFF ? "EN" : cp == VNK_TELEX ? "VN Telex" : "VN VNI");
+                }
+            } else if (k->ext) feed_ext(ev[i].code, ev[i].value);
+            else feed(ev[i].code, ev[i].value);
         }
     XFlush(dpy);
     if (r < 0 && errno == ENODEV) { close(k->fd); *k = kbds[--nkbd]; release_all(); }
@@ -1290,6 +1533,7 @@ static XShmSegmentInfo shm;
 static Damage damage;
 static int damage_event, fixes_event;
 static XFixesCursorImage *cursor;
+static int lcd_blank;               /* wiped because the monitor is in use */
 
 static void lcd_init(void)
 {
@@ -1334,17 +1578,16 @@ static void draw_cursor(uint16_t *px, int stride, int w, int h, int x, int y)
 static int lcd_tick(void)
 {
     static long last;
-    static int blank;
     uint16_t line[LCD_W];
     long t = now_ms();
     if (!fb || !dirty) return -1;
     if (pc) {
-        if (!blank) memset(fb, 0, LCD_W * LCD_H * 2);
-        blank = 1;
+        if (!lcd_blank) memset(fb, 0, LCD_W * LCD_H * 2);
+        lcd_blank = 1;
         dirty = 0;
         return -1;
     }
-    blank = 0;
+    lcd_blank = 0;
     if (t - last < 33) return 33 - (t - last);
     Window rr, cc; int px, py, a, b; unsigned m;
     XDamageSubtract(dpy, damage, None, None);
@@ -1397,10 +1640,15 @@ static long leave_at;
 
 static void grab_keys(void)
 {
+    static int before = -1;
+    Client *t = top();
+    int now = t && t->keys[0] && t->keys[1];
+    if (now == before) return;
+    before = now;
     static const unsigned extra[] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
     for (unsigned i = 0; i < sizeof shortcuts / sizeof shortcuts[0]; i++)
-        for (int j = 0; j < 4; j++)
+        for (int j = 0; j < 4 && !(now && shortcuts[i] < 128 && strchr(t->keys, toupper(shortcuts[i]))); j++)
             XGrabKey(dpy, XKeysymToKeycode(dpy, shortcuts[i]), Mod1Mask | extra[j], root, False,
                      GrabModeAsync, GrabModeAsync);
     for (int i = 0; i < 5; i++) {
@@ -1532,7 +1780,9 @@ static void handle(XEvent *e)
     }
     switch (e->type) {
     case GenericEvent:
-        if (e->xcookie.extension == xi_opcode) dirty = 1;       /* a real mouse moved */
+        if (e->xcookie.extension != xi_opcode) break;
+        if (e->xcookie.evtype == XI_RawButtonPress) vn_reset(&ime);     /* the cursor may be elsewhere now */
+        else dirty = 1;         /* a real mouse moved */
         break;
     case MapRequest:
         if ((c = find(e->xmaprequest.window))) focus(c); else manage(e->xmaprequest.window);
@@ -1547,6 +1797,11 @@ static void handle(XEvent *e)
         if ((c = find(e->xdestroywindow.window)) && c->win == e->xdestroywindow.window) unmanage(c, 1);
         break;
     case PropertyNotify:
+        if (e->xproperty.window == root && e->xproperty.atom == A[ZD_NOTE] && e->xproperty.state == PropertyNewValue) {
+            unsigned char *n;
+            if (prop(root, A[ZD_NOTE], XA_STRING, 32, &n)) { toast("%s", (char *)n); XFree(n); }
+            break;
+        }
         if (!(c = find(e->xproperty.window))) break;
         if (e->xproperty.atom == XA_WM_NAME || e->xproperty.atom == A[N_NAME]) { read_title(c); draw_frame(c); draw_bar(); }
         else if (e->xproperty.atom == XA_WM_NORMAL_HINTS || e->xproperty.atom == A[MOTIF]) {
@@ -1623,7 +1878,7 @@ int main(int argc, char **argv)
     root = RootWindow(dpy, scr);
     XSetErrorHandler(on_error);
     XInternAtoms(dpy, (char **)atom_names, NATOMS, False, A);
-    XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask);
+    XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | PropertyChangeMask);
     XSync(dpy, False);
     if (!XRRQueryExtension(dpy, &rr_event, &err) || !XTestQueryExtension(dpy, &dummy, &dummy, &dummy, &dummy) ||
         !XQueryExtension(dpy, "XInputExtension", &xi_opcode, &dummy, &err) || XIQueryVersion(dpy, &major, &minor)) {
@@ -1634,6 +1889,7 @@ int main(int argc, char **argv)
     unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {0};
     XIEventMask im = {XIAllMasterDevices, sizeof bits, bits};
     XISetMask(bits, XI_RawMotion);
+    XISetMask(bits, XI_RawButtonPress);
     XISelectEvents(dpy, root, &im, 1);
 
     wa.cursor = XCreateFontCursor(dpy, XC_left_ptr);
@@ -1649,7 +1905,7 @@ int main(int argc, char **argv)
     XChangeProperty(dpy, check, A[N_CHECK], XA_WINDOW, 32, PropModeReplace, (unsigned char *)&check, 1);
     XChangeProperty(dpy, check, A[N_NAME], A[UTF8], 8, PropModeReplace, (unsigned char *)"zerodesk", 8);
     XChangeProperty(dpy, root, A[N_SUPPORTED], XA_ATOM, 32, PropModeReplace,
-                    (unsigned char *)&A[N_SUPPORTED], NATOMS - N_SUPPORTED);
+                    (unsigned char *)&A[N_SUPPORTED], ZD_KEYS - N_SUPPORTED);
 
     setup_xkb();
     open_kbds();
@@ -1683,6 +1939,7 @@ int main(int argc, char **argv)
             rep_key = 0;
             for (int i = 0; i < nkbd; i++) while (read(kbds[i].fd, junk, sizeof junk) > 0) {}
             release_all();
+            ime_load();
             dirty = 1;
         }
         if (leave_at && !clients) break;
@@ -1695,7 +1952,15 @@ int main(int argc, char **argv)
             if (t >= rep_due) { system_key(rep_key); rep_due = now_ms() + 150; }
             if (wait < 0 || wait > 50) wait = 50;
         }
-        int lw = lcd_tick();
+        if (direct_pid && kill(direct_pid, 0) < 0 && errno == ESRCH) {
+            direct_pid = 0;
+            release_all();
+            full_copy = dirty = 1;
+            lcd_blank = 0;
+            if (!clients && !pc && !menu_on) open_menu();
+        }
+        if (direct_pid && (wait < 0 || wait > 300)) wait = 300;
+        int lw = direct_pid ? -1 : lcd_tick();
         if (lw >= 0 && (wait < 0 || lw < wait)) wait = lw;
         if (toast_until && t >= toast_until) {
             toast_until = 0;
@@ -1712,7 +1977,7 @@ int main(int argc, char **argv)
         }
         XFlush(dpy);
         if (XPending(dpy)) continue;
-        struct pollfd pf[6] = {{ConnectionNumber(dpy), POLLIN, 0}};
+        struct pollfd pf[MAXKBD + 2] = {{ConnectionNumber(dpy), POLLIN, 0}};
         for (int i = 0; i < nkbd; i++) pf[i + 1] = (struct pollfd){kbds[i].fd, POLLIN, 0};
         int n = nkbd;
         pf[n + 1] = (struct pollfd){ino, POLLIN, 0};
