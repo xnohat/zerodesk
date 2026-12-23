@@ -1,0 +1,19 @@
+#!/bin/sh
+# Start X with zerodesk on it; ends when the desktop is left (Alt+E).
+# No xinit: it moves its children to process groups of their own, and the launcher
+# suspends (Alt+Tab) and ends (hold ESC) an application by its process group.
+# ZD_TIMEOUT=seconds ends it by itself, for tests.
+export NO_AT_BRIDGE=1 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=zerodesk
+unset WAYLAND_DISPLAY
+cd "$HOME" || exit 1
+exec >"${XDG_RUNTIME_DIR:-/tmp}/zerodesk.log" 2>&1
+n=1
+while [ -e "/tmp/.X$n-lock" ]; do n=$((n + 1)); done
+/usr/bin/X ":$n" vt7 -config zerodesk.conf -nolisten tcp &
+x=$!
+trap : TERM INT HUP
+export DISPLAY=":$n"
+if [ -n "$ZD_TIMEOUT" ]; then timeout --foreground "$ZD_TIMEOUT" dbus-run-session /usr/bin/zerodesk
+else dbus-run-session /usr/bin/zerodesk; fi
+kill $x 2>/dev/null
+wait $x

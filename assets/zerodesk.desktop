@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=ZeroDesk
+Exec=/usr/bin/zerodesk-session
+Icon=share/images/zerodesk.png
+Terminal=false
+Type=Application

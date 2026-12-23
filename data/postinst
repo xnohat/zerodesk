@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+f=/etc/X11/Xwrapper.config
+if [ "$1" = configure ]; then
+    touch $f
+    sed -i '/^allowed_users=/d;/^needs_root_rights=/d' $f
+    printf 'allowed_users=anybody\nneeds_root_rights=yes\n' >> $f
+fi
