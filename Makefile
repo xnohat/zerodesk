@@ -1,13 +1,13 @@
 CC      ?= gcc
 CFLAGS  ?= -Os -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -ffunction-sections -fdata-sections
-VERSION  = 0.3.1
+VERSION  = 0.4.0
 PKGS     = x11 xft xrandr xtst xi xdamage xfixes xext
 APPDIR   = /usr/share/APPLaunch
 
 all: zerodesk zdwin zdfb.so
 
-zerodesk: src/zerodesk.c src/vnkeys.h src/vnmap.h src/vnime.c src/vnime.h
-	$(CC) $(CFLAGS) -DVERSION='"$(VERSION)"' $(shell pkg-config --cflags $(PKGS)) -Wl,--gc-sections -o $@ src/zerodesk.c src/vnime.c $(shell pkg-config --libs $(PKGS))
+zerodesk: src/zerodesk.c src/vnkeys.h src/vnmap.h src/vnime.c src/vnime.h src/clip.c src/clipx.c src/clip.h
+	$(CC) $(CFLAGS) -DVERSION='"$(VERSION)"' $(shell pkg-config --cflags $(PKGS)) -Wl,--gc-sections -o $@ src/zerodesk.c src/vnime.c src/clip.c src/clipx.c $(shell pkg-config --libs $(PKGS))
 	strip $@
 
 zdwin: src/zdwin.c src/vnkeys.h src/vnmap.h

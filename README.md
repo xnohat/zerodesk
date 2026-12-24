@@ -37,6 +37,11 @@ App vẽ thẳng LCD (ZeroTerm, ZeroBrowser, ZeroEditor, Files, Music...) chạy
 Phím tắt khi cửa sổ đang được chọn: phím Alt của ZeroDesk vẫn ăn, phím còn lại vào app. Riêng ZeroEditor giữ
 Alt+A E J M R W X cho nó. Fn+H mở help của app.
 
+## Clipboard
+
+Clipboard của app Linux và của các app zero* là một: copy bên này dán bên kia, cả chữ (tối đa 256 KB) lẫn file.
+Copy file trong trình quản lý file rồi gửi sang máy RDP/VNC bằng ZeroRemote (từ 0.4.0), hoặc ngược lại.
+
 ## Bàn phím ngoài
 
 Bàn phím ngoài không có Fn nên giữ **Win** (Windows) hoặc **Command** (Mac) thay cho Fn, ra đúng lớp Fn của bàn phím máy:

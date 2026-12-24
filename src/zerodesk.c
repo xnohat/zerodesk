@@ -46,6 +46,7 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/keysym.h>
+#include "clip.h"
 #include "vnime.h"
 #include "vnkeys.h"
 #include "vnmap.h"
@@ -666,6 +667,10 @@ static const char *help[][2] = {
     {"Fn+L / Fn+M", "Trang trước / trang sau"},
     {"Fn+Backspace", "Xoá chữ phía sau"},
     {"Fn+1..0, O, P", "F1..F10, F11, F12"},
+    {"CLIPBOARD", NULL},
+    {"Copy, dán", "Dùng chung giữa app Linux và Cardputer"},
+    {"Copy file", "Dán được sang máy RDP / VNC"},
+    {"", "Trong ZeroRemote: Alt+C gửi, Alt+G nhận"},
     {"MÁY", NULL},
     {"Fn+A S D", "Tắt tiếng, giảm, tăng âm lượng"},
     {"Fn+U / Fn+I", "Giảm / tăng độ sáng"},
@@ -1818,6 +1823,7 @@ static void handle(XEvent *e)
         dirty = 1;
         return;
     }
+    if (clipx_event(e)) return;
     switch (e->type) {
     case GenericEvent:
         if (e->xcookie.extension != xi_opcode) break;
@@ -1952,6 +1958,7 @@ int main(int argc, char **argv)
     ino = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);      /* vnimed may restart */
     if (ino >= 0) inotify_add_watch(ino, "/dev/input", IN_CREATE | IN_ATTRIB);
     lcd_init();
+    int clip_fd = clipx_init(dpy, check);
     grab_keys();
     relayout(1);
     Window r, p, *kids; unsigned nk;
@@ -2017,11 +2024,13 @@ int main(int argc, char **argv)
         }
         XFlush(dpy);
         if (XPending(dpy)) continue;
-        struct pollfd pf[MAXKBD + 2] = {{ConnectionNumber(dpy), POLLIN, 0}};
+        struct pollfd pf[MAXKBD + 3] = {{ConnectionNumber(dpy), POLLIN, 0}};
         for (int i = 0; i < nkbd; i++) pf[i + 1] = (struct pollfd){kbds[i].fd, POLLIN, 0};
         int n = nkbd;
         pf[n + 1] = (struct pollfd){ino, POLLIN, 0};
-        if (poll(pf, n + 2, wait) <= 0) continue;
+        pf[n + 2] = (struct pollfd){clip_fd, POLLIN, 0};
+        if (poll(pf, n + 3, wait) <= 0) continue;
+        if (pf[n + 2].revents & POLLIN) clipx_changed();
         for (int i = n - 1; i >= 0; i--) if (pf[i + 1].revents) read_kbd(&kbds[i]);
         if (pf[n + 1].revents & POLLIN) {
             char junk[1024];
