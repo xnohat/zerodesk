@@ -1,6 +1,6 @@
 CC      ?= gcc
 CFLAGS  ?= -Os -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -ffunction-sections -fdata-sections
-VERSION  = 0.3.0
+VERSION  = 0.3.1
 PKGS     = x11 xft xrandr xtst xi xdamage xfixes xext
 APPDIR   = /usr/share/APPLaunch
 

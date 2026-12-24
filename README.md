@@ -39,6 +39,9 @@ Alt+A E J M R W X cho nó. Fn+H mở help của app.
 
 ## Bàn phím ngoài
 
+Bàn phím ngoài không có Fn nên giữ **Win** (Windows) hoặc **Command** (Mac) thay cho Fn, ra đúng lớp Fn của bàn phím máy:
+Win+F/Z/X/C, Win+Enter, Win+Space, Win+H... Ở đây Win chỉ dùng kiểu giữ, không chạm để khoá.
+
 Bàn phím USB/Bluetooth: gõ tiếng Việt được luôn, Alt+Z / Alt+K bật tắt chung với bàn phím máy (cần vnimed từ 0.2.1,
 bản cũ hơn thì mỗi bên một trạng thái). Bàn phím ngoài được đọc theo layout US. Trên màn ngoài, taskbar hiện EN / VN / VNI.
 

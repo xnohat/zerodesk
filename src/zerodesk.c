@@ -671,6 +671,11 @@ static const char *help[][2] = {
     {"Fn+U / Fn+I", "Giảm / tăng độ sáng"},
     {"Fn+J", "Chụp màn hình vào Pictures"},
     {"Fn+Q W E", "Phát nhạc, bài trước, bài sau"},
+    {"BÀN PHÍM USB, BLUETOOTH", NULL},
+    {"Win / Command", "Giữ thay cho phím Fn"},
+    {"Win+F Z X C", "Như Fn+F Z X C"},
+    {"Win+Enter", "Click trái, giữ là click phải"},
+    {"Win+H", "Mở hướng dẫn này"},
     {"MÀN NGOÀI (HDMI)", NULL},
     {"Cắm vào", "Tự chuyển sang cửa sổ như PC"},
     {"Kéo tiêu đề", "Di chuyển cửa sổ"},
@@ -1060,6 +1065,8 @@ static long sticky_since;
 /* Vietnamese typing on external keyboards. vnimed only has the built-in one, so
  * the same engine runs here; vnimed keeps the one on/off state for both. */
 static uint8_t ext_out[256];        /* X keycode each external key was sent as */
+static uint8_t ext_via[256];        /* what an external key pressed with Win became */
+static int ext_fn;                  /* Win or Command held there, which stands in for Fn: 1 left, 2 right */
 
 static void ime_state(int on, int method)
 {
@@ -1124,9 +1131,10 @@ static void release_all(void)
 {
     for (int i = 0; i < 256; i++) key(i, 0);
     memset(ext_out, 0, sizeof ext_out);
+    memset(ext_via, 0, sizeof ext_via);
     memset(sticky, 0, sizeof sticky);
     tapped = -1;
-    fn_down = go_x = go_y = wheel = 0;
+    fn_down = ext_fn = go_x = go_y = wheel = 0;
     click_due = 0;
     if (dragging) { dragging = 0; click(1, 0); }
     XFlush(dpy);
@@ -1173,13 +1181,13 @@ static int mouse_key(int code, int press)
         wheel_due = 0;
         return 1;
     case KEY_ENTER:             /* short: left click, long: right click */
-        if (press && fn_down && dragging) { drop(); return 1; }
-        if (press && fn_down) { click_due = now_ms() + 450; return 1; }
+        if (press && (fn_down || ext_fn) && dragging) { drop(); return 1; }
+        if (press && (fn_down || ext_fn)) { click_due = now_ms() + 450; return 1; }
         if (!press && click_due) { click_due = 0; click(1, 1); click(1, 0); return 1; }
         return 0;
     case KEY_SPACE:
         /* a tap picks up and the next one drops; held while moving, letting go drops */
-        if (press && fn_down) {
+        if (press && (fn_down || ext_fn)) {
             if (dragging) drop(); else { dragging = 1; click(1, 1); pill(); }
             return 1;
         }
@@ -1434,17 +1442,48 @@ static int us_code(int code, int shift)
         {KEY_KPASTERISK, 52, 52}, {KEY_KPMINUS, 71, 71}, {KEY_KPPLUS, 72, 72}, {KEY_KPDOT, 91, 91},
         {KEY_KPSLASH, 92, 92}, {KEY_KPENTER, KEY_ENTER, KEY_ENTER}, {KEY_KP7, KEY_7, KEY_7}, {KEY_KP8, KEY_8, KEY_8},
         {KEY_KP9, KEY_9, KEY_9}, {KEY_KP4, KEY_4, KEY_4}, {KEY_KP5, KEY_5, KEY_5}, {KEY_KP6, KEY_6, KEY_6},
-        {KEY_KP1, KEY_1, KEY_1}, {KEY_KP2, KEY_2, KEY_2}, {KEY_KP3, KEY_3, KEY_3}, {KEY_KP0, KEY_0, KEY_0},
-        {KEY_RIGHTMETA, KEY_LEFTMETA, KEY_LEFTMETA} };
+        {KEY_KP1, KEY_1, KEY_1}, {KEY_KP2, KEY_2, KEY_2}, {KEY_KP3, KEY_3, KEY_3}, {KEY_KP0, KEY_0, KEY_0} };
     static const uint8_t same[] = {KEY_ESC, KEY_BACKSPACE, KEY_TAB, KEY_ENTER, KEY_LEFTCTRL, KEY_RIGHTCTRL,
         KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTALT, KEY_RIGHTALT, KEY_SPACE, KEY_CAPSLOCK, KEY_F11, KEY_F12,
         KEY_HOME, KEY_UP, KEY_PAGEUP, KEY_LEFT, KEY_RIGHT, KEY_END, KEY_DOWN, KEY_PAGEDOWN, KEY_INSERT, KEY_DELETE,
-        KEY_LEFTMETA, KEY_NEXTSONG, KEY_PLAYPAUSE, KEY_PREVIOUSSONG};
+        KEY_HELP, KEY_NEXTSONG, KEY_PLAYPAUSE, KEY_PREVIOUSSONG};
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i][0] == code) return t[i][1 + shift];
     if ((code >= KEY_1 && code <= KEY_0) || (code >= KEY_Q && code <= KEY_P) || (code >= KEY_A && code <= KEY_L) ||
         (code >= KEY_Z && code <= KEY_M) || (code >= KEY_F1 && code <= KEY_F10)) return code;
     for (unsigned i = 0; i < sizeof same; i++) if (same[i] == code) return code;
     return 0;                   /* anything else would come out as a Vietnamese letter */
+}
+
+/* The Fn layer of the built-in keyboard, as its device tree has it. */
+static int fn_code(int code)
+{
+    static const uint8_t t[][2] = {
+        {KEY_F, KEY_UP}, {KEY_Z, KEY_LEFT}, {KEY_X, KEY_DOWN}, {KEY_C, KEY_RIGHT}, {KEY_H, KEY_HELP}, {KEY_J, KEY_SYSRQ},
+        {KEY_K, KEY_HOME}, {KEY_N, KEY_END}, {KEY_L, KEY_PAGEUP}, {KEY_M, KEY_PAGEDOWN}, {KEY_B, KEY_INSERT},
+        {KEY_A, KEY_MUTE}, {KEY_S, KEY_VOLUMEDOWN}, {KEY_D, KEY_VOLUMEUP}, {KEY_U, KEY_BRIGHTNESSDOWN},
+        {KEY_I, KEY_BRIGHTNESSUP}, {KEY_Q, KEY_PLAYPAUSE}, {KEY_W, KEY_PREVIOUSSONG}, {KEY_E, KEY_NEXTSONG},
+        {KEY_O, KEY_F11}, {KEY_P, KEY_F12}, {KEY_BACKSPACE, KEY_DELETE} };
+    if (code >= KEY_1 && code <= KEY_0) return KEY_F1 + code - KEY_1;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i][0] == code) return t[i][1];
+    return code;
+}
+
+/* Win and Command act as Fn on external keyboards. Returns the code to go on with, 0 when used up. */
+static int ext_layer(int code, int press)
+{
+    int via;
+    if (code > 255) return 0;
+    if (code == KEY_LEFTMETA || code == KEY_RIGHTMETA) {
+        int bit = code == KEY_LEFTMETA ? 1 : 2;
+        ext_fn = press ? ext_fn | bit : ext_fn & ~bit;
+        return 0;
+    }
+    if (press) ext_via[code] = ext_fn ? fn_code(code) : 0;
+    via = ext_via[code];
+    if (!press) ext_via[code] = 0;      /* released as what it was pressed as, Win still down or not */
+    /* arrows and Enter without Win stay ordinary keys in mouse mode; Esc cancels a drag */
+    if ((via || code == KEY_ESC) && mouse_key(via ? via : code, press)) return 0;
+    return via ? via : code;
 }
 
 /* One key event of a USB or Bluetooth keyboard: plain US, no sticky modifiers. */
@@ -1467,7 +1506,7 @@ static void feed_ext(int code, int press)
     }
     if (!x) return;
     if (!mod) {
-        if (!ime_on || ctrl || alt || down[KEY_LEFTMETA + 8]) vn_reset(&ime);
+        if (!ime_on || ctrl || alt) vn_reset(&ime);
         else if (compose(code, shift)) return;
     }
     if (down[x + 8]) key(x + 8, 0);     /* another key already types this symbol */
@@ -1484,6 +1523,7 @@ static void read_kbd(struct kbd *k)
             unsigned cp;
             if (ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED) release_all();
             if (ev[i].type != EV_KEY || ev[i].value == 2) continue;
+            if (k->ext && !(ev[i].code = ext_layer(ev[i].code, ev[i].value))) continue;
             if (direct_pid && (!k->ext || !pc)) continue;       /* an app has the LCD and the keys */
             Client *t = menu_on ? NULL : top();
             if (ev[i].value && !(ev[i].code == KEY_HELP && t && t->raw) && system_key(ev[i].code)) {
